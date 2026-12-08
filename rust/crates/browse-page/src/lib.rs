@@ -27,6 +27,27 @@ mod webmcp;
 pub use page::{Element, TabPage};
 pub use tools::tools;
 
+/// Page tools for an embedder-owned tab. Tab discovery, navigation, screenshots
+/// and sign-in handoff are owned by the embedder. No script execution, local file
+/// upload or arbitrary site tool invocation is registered here.
+pub fn managed_tools() -> Vec<Arc<dyn browse_core::Tool>> {
+    tools()
+        .into_iter()
+        .filter(|tool| matches!(tool.spec().name.as_str(),
+            "snapshot" | "click" | "fill" | "type" | "press" | "select" |
+            "hover" | "drag" | "scroll" | "wait_for"))
+        .collect()
+}
+
+#[cfg(test)]
+mod managed_tests {
+    #[test]
+    fn managed_tools_are_limited_to_observation_and_page_input() {
+        let names = super::managed_tools().into_iter().map(|tool| tool.spec().name).collect::<Vec<_>>();
+        assert_eq!(names, ["snapshot", "click", "fill", "type", "press", "select", "hover", "drag", "scroll", "wait_for"]);
+    }
+}
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +65,16 @@ pub async fn resolve_element(ctx: &ToolContext, tab: TabId, reference: Option<&s
     };
     let resolved = target::resolve(&page, &tab_state, &spec, target::ResolveOptions { timeout, act: false }).await?;
     Ok((page, resolved.element, resolved.label))
+}
+
+/// Read bounded rendered table text, including below the fold, from the managed
+/// tab's current main document. The script is fixed and takes no agent input.
+pub async fn managed_tables(ctx: &ToolContext, tab: TabId) -> anyhow::Result<serde_json::Value> {
+    let state = state::tab(ctx, tab).await?;
+    let page = state.page(ctx).await?;
+    page.call_helpers_fn(
+        &page.main_frame(), include_str!("../js/managed-tables.js"), &[], false, false,
+    ).await
 }
 
 /// The refs of the tab's latest compact snapshot: id, role and accessible name.
