@@ -67,6 +67,16 @@ pub async fn resolve_element(ctx: &ToolContext, tab: TabId, reference: Option<&s
     Ok((page, resolved.element, resolved.label))
 }
 
+/// Read bounded rendered table text, including below the fold, from the managed
+/// tab's current main document. The script is fixed and takes no agent input.
+pub async fn managed_tables(ctx: &ToolContext, tab: TabId) -> anyhow::Result<serde_json::Value> {
+    let state = state::tab(ctx, tab).await?;
+    let page = state.page(ctx).await?;
+    page.call_helpers_fn(
+        &page.main_frame(), include_str!("../js/managed-tables.js"), &[], false, false,
+    ).await
+}
+
 /// The refs of the tab's latest compact snapshot: id, role and accessible name.
 pub async fn snapshot_refs(ctx: &ToolContext, tab: TabId) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
     let tab_state = state::tab(ctx, tab).await?;
