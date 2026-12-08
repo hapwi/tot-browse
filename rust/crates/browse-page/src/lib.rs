@@ -27,6 +27,27 @@ mod webmcp;
 pub use page::{Element, TabPage};
 pub use tools::tools;
 
+/// Page tools for an embedder-owned tab. Tab discovery, navigation, screenshots
+/// and sign-in handoff are owned by the embedder. No script execution, local file
+/// upload or arbitrary site tool invocation is registered here.
+pub fn managed_tools() -> Vec<Arc<dyn browse_core::Tool>> {
+    tools()
+        .into_iter()
+        .filter(|tool| matches!(tool.spec().name.as_str(),
+            "snapshot" | "click" | "fill" | "type" | "press" | "select" |
+            "hover" | "drag" | "scroll" | "wait_for"))
+        .collect()
+}
+
+#[cfg(test)]
+mod managed_tests {
+    #[test]
+    fn managed_tools_are_limited_to_observation_and_page_input() {
+        let names = super::managed_tools().into_iter().map(|tool| tool.spec().name).collect::<Vec<_>>();
+        assert_eq!(names, ["snapshot", "click", "fill", "type", "press", "select", "hover", "drag", "scroll", "wait_for"]);
+    }
+}
+
 use std::sync::Arc;
 use std::time::Duration;
 

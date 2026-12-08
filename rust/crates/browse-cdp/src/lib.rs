@@ -11,6 +11,7 @@
 //! - On-screen screenshot regions cut out of a clip-less viewport capture, so the user's view never resizes
 
 mod console;
+pub mod embedded;
 mod eval;
 mod file_chooser;
 mod input;

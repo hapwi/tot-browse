@@ -1,7 +1,21 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.png">
-  <img src="assets/banner-light.png" alt="browse: let your AI agents use your real browser. An isometric desk computer whose screen shows a web browser with an agent's tab group, cabled to a small relay box.">
-</picture>
+# Tot Browse
+
+Tot Browse is a public MIT fork of [Anomaly's Browse](https://github.com/anomalyco/browse).
+The Tot integration targets browser tabs created and displayed by the app, not tabs from
+a user's Chrome or Firefox. This branch adds the Rust pieces for an embedder-owned
+browser. It does not yet include the Tot desktop integration or a standalone installer.
+
+- `browse_cdp::embedded::EmbeddedCdp` accepts messages from an embedder's existing
+  per-tab DevTools connection, such as CEF's `SendDevToolsMessage` and
+  `AddDevToolsMessageObserver`. It creates neither a connection listener nor a browser.
+- `browse_page::managed_tools()` reuses Browse's snapshots and input actions with the
+  host's own tab registry. It omits JavaScript evaluation, file upload and WebMCP.
+  The host still owns authorization, navigation, profile isolation, and private handoff.
+- The inherited upstream extension, installers, and relay are not part of Tot's
+  managed browser mode. See [upstream Browse](https://github.com/anomalyco/browse)
+  for the original product and installation instructions.
+
+## Upstream documentation
 
 Let your AI agents use your real browser: your tabs, your logins, your extensions. A small native MCP server, with a
 Chromium extension and direct WebDriver BiDi support for Firefox-family browsers (beta), for
