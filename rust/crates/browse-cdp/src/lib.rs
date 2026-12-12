@@ -57,6 +57,7 @@ pub(crate) struct FrameEntry {
 
 #[derive(Default)]
 pub(crate) struct DriverState {
+    managed_context: Option<(FrameId, i64)>,
     pub(crate) main_frame: Option<FrameId>,
     pub(crate) frames: HashMap<FrameId, FrameEntry>,
     /// Active child target sessions (`session_id` -> `target_id`).
@@ -82,6 +83,7 @@ pub(crate) struct DriverState {
 }
 
 pub(crate) struct Shared {
+    managed_document: bool,
     pub(crate) cdp: Arc<dyn Cdp>,
     pub(crate) world_name: String,
     pub(crate) state: Mutex<DriverState>,
@@ -140,6 +142,13 @@ impl Shared {
     pub(crate) async fn ensure_page_enabled(&self) -> DriverResult<()> {
         self.page_init
             .get_or_try_init(|| async {
+                if self.managed_document {
+                    self.cdp.send("Page.enable", json!({}), None).await.map_err(map_cdp_error)?;
+                    let tree = self.cdp.send("Page.getFrameTree", json!({}), None).await.map_err(map_cdp_error)?;
+                    self.merge_frame_tree(&tree["frameTree"], None, true, None);
+                    self.cdp.send("Runtime.enable", json!({}), None).await.map_err(map_cdp_error)?;
+                    return Ok(());
+                }
                 // Sent together: the session runs them in order, so setup costs two round trips instead of five.
                 // Auto-attach still waits for the frame tree, so the tree never overwrites an attached child's session.
                 let enable = self.cdp.send("Page.enable", json!({}), None);
@@ -272,6 +281,25 @@ impl Shared {
     fn handle_cdp_event(self: &Arc<Self>, event: CdpEvent) {
         let session = event.session_id.clone();
         let params = &event.params;
+        if self.managed_document && session.is_none() {
+            let mut state = self.state.lock().unwrap();
+            match event.method.as_str() {
+                "Runtime.executionContextCreated" => {
+                    let context = &params["context"];
+                    let aux = &context["auxData"];
+                    if aux["isDefault"] == true
+                        && let (Some(frame), Some(id)) = (aux["frameId"].as_str(), context["id"].as_i64())
+                        && state.main_frame.as_ref().is_some_and(|main| main.as_str() == frame)
+                    {
+                        state.managed_context = Some((FrameId::from(frame.to_owned()), id));
+                    }
+                }
+                "Runtime.executionContextsCleared" => state.managed_context = None,
+                "Runtime.executionContextDestroyed" if state.managed_context.as_ref()
+                    .is_some_and(|(_, id)| Some(*id) == params["executionContextId"].as_i64()) => state.managed_context = None,
+                _ => {}
+            }
+        }
         match event.method.as_str() {
             "Page.frameAttached" => {
                 let id = FrameId::from(str_of(params, "frameId"));
@@ -668,11 +696,23 @@ pub struct CdpTabDriver {
 
 impl CdpTabDriver {
     pub fn new(cdp: Arc<dyn Cdp>) -> Arc<Self> {
+        Self::with_document_mode(cdp, false)
+    }
+
+    /// For Tot's typed CEF transport only. The host owns frame attachment, focus,
+    /// and browser policy. Only use with fixed page tools on agent-owned tabs.
+    /// Helpers run in the page world. Never pass secrets or private browser scripts.
+    pub fn managed_document(cdp: Arc<dyn Cdp>) -> Arc<Self> {
+        Self::with_document_mode(cdp, true)
+    }
+
+    fn with_document_mode(cdp: Arc<dyn Cdp>, managed_document: bool) -> Arc<Self> {
         let mut raw_events = cdp.events();
         let (events, _) = broadcast::channel(2048);
         let (drag_watch, _) = watch::channel(0u64);
         let (file_chooser_watch, _) = watch::channel(0u64);
         let shared = Arc::new(Shared {
+            managed_document,
             cdp,
             world_name: eval::world_name(),
             state: Mutex::new(DriverState::default()),
