@@ -17,6 +17,27 @@ pub(crate) fn world_name() -> String {
 }
 
 impl Shared {
+    async fn managed_context(&self, frame: &FrameId) -> DriverResult<i64> {
+        // Events are dispatched by the tab pump, which can trail Runtime.enable's reply.
+        for _ in 0..50 {
+            if let Some((owner, id)) = &self.state.lock().unwrap().managed_context
+                && owner == frame
+            {
+                return Ok(*id);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Err(DriverError::Stale)
+    }
+
+    fn managed_root(&self, frame: &FrameId) -> DriverResult<DocumentId> {
+        let state = self.state.lock().unwrap();
+        if state.main_frame.as_ref() != Some(frame) {
+            return Err(DriverError::Stale);
+        }
+        Ok(state.frames.get(frame).ok_or(DriverError::Stale)?.frame.document)
+    }
+
     pub(crate) async fn isolated_context(&self, frame: &FrameId) -> DriverResult<(i64, DocumentId, Option<String>)> {
         {
             let st = self.state.lock().unwrap();
@@ -26,6 +47,7 @@ impl Shared {
                 return Ok((ctx, doc, entry.session.clone()));
             }
         }
+        if self.managed_document { return Err(DriverError::Stale); }
         let _guard = self.world_lock.lock().await;
         let (doc, session) = {
             let st = self.state.lock().unwrap();
@@ -70,6 +92,15 @@ impl Shared {
     }
 
     pub(crate) async fn main_world_document_object(&self, frame: &FrameId) -> DriverResult<(String, DocumentId, Option<String>)> {
+        if self.managed_document {
+            let doc = self.managed_root(frame)?;
+            let result = self.cdp.send("Runtime.evaluate", json!({"expression":"document","contextId":self.managed_context(frame).await?}), None).await.map_err(map_cdp_error)?;
+            let object = str_of(&result["result"], "objectId");
+            if object.is_empty() || self.managed_root(frame)? != doc {
+                return Err(DriverError::Stale);
+            }
+            return Ok((object, doc, None));
+        }
         let (ctx, doc, session) = self.isolated_context(frame).await?;
         let doc_res = self
             .cdp
@@ -114,6 +145,12 @@ impl CdpTabDriver {
     pub(crate) async fn eval_expression(&self, realm: &Realm, expression: &str, opts: CallOptions) -> Eval {
         self.shared.ensure_page_enabled().await?;
         let return_by_value = opts.returns == Returns::Json;
+        if self.shared.managed_document {
+            let doc = self.shared.managed_root(&realm.frame)?;
+            let params = json!({"expression":expression,"contextId":self.shared.managed_context(&realm.frame).await?,"returnByValue":return_by_value,"awaitPromise":opts.await_promise});
+            let result = self.shared.cdp.send("Runtime.evaluate", params, None).await.map_err(map_cdp_error)?;
+            return Ok(parse_eval_result(&result, &realm.frame, realm.world, doc, return_by_value));
+        }
         match realm.world {
             World::Isolated => {
                 let (ctx, doc, session) = self.shared.isolated_context(&realm.frame).await?;
@@ -190,12 +227,20 @@ impl CdpTabDriver {
             // Previews walk getters and proxies in the page for data nothing reads.
             "generatePreview": false,
         });
-        if opts.user_activation {
+        if opts.user_activation && !self.shared.managed_document {
             params["userGesture"] = json!(true);
         }
 
         let (frame, world, doc, session, temp_doc_obj) = match on {
+            Receiver::Global(realm) if self.shared.managed_document => {
+                let (object, doc, session) = self.shared.main_world_document_object(&realm.frame).await?;
+                params["objectId"] = json!(object);
+                (realm.frame.clone(), realm.world, doc, session, Some(object))
+            }
             Receiver::Ref(handle) => {
+                if self.shared.managed_document && self.shared.managed_root(&handle.frame)? != handle.document {
+                    return Err(DriverError::Stale);
+                }
                 params["objectId"] = json!(handle.token());
                 let session = self.shared.session_for(&handle.frame);
                 (handle.frame.clone(), handle.world, handle.document, session, None)
@@ -275,6 +320,7 @@ impl CdpTabDriver {
             .ok_or_else(|| DriverError::Protocol("Chrome did not describe the node".into()))?;
         let mut params = json!({ "backendNodeId": backend });
         let doc = match world {
+            _ if self.shared.managed_document => self.shared.managed_root(&node.frame)?,
             World::Main => self.shared.document_for(&node.frame),
             World::Isolated => {
                 let (ctx, doc, _) = self.shared.isolated_context(&node.frame).await?;
